@@ -1,125 +1,155 @@
-class Wallet:
-    def __init__(self, name, saldo=0, premium=False, umur_akun=0, transaksi_harian=0):
-        """Initialize a new wallet.
+import datetime
+from typing import List, Dict
 
-        Args:
-            name (str): Owner's name.
-            saldo (float): Initial balance (default 0).
-            premium (bool): Premium account flag (default False).
-            umur_akun (int): Age of account in days (default 0).
-            transaksi_harian (int): Daily transaction count (default 0).
-        """
+class WalletError(Exception):
+    """Custom exception untuk error spesifik dompet."""
+    pass
+
+class Wallet:
+    # --- Konfigurasi Aturan Bisnis (Constants) ---
+    MIN_BALANCE = 10_000
+    MAX_BALANCE = 10_000_000
+    TRANSFER_LIMIT_REGULAR = 2_000_000
+    TRANSFER_LIMIT_PREMIUM = 10_000_000
+    
+    TOPUP_BONUS_THRESHOLD = 1_000_000
+    TOPUP_BONUS_AMOUNT = 10_000
+
+    def __init__(self, name: str, saldo: float = 0, premium: bool = False, umur_akun: int = 0):
         self.name = name
-        self.saldo = saldo
+        self._saldo = float(saldo)
         self.premium = premium
         self.umur_akun = umur_akun
-        self.transaksi_harian = transaksi_harian
+        self.transaksi_harian = 0
+        self.history: List[Dict] = []  # Menyimpan riwayat transaksi
+        
+        # Catat pembuatan akun di riwayat
+        self._add_to_history("PEMBUATAN AKUN", saldo, "Saldo awal")
 
-    def topup(self, amount):
-        """Add funds to the wallet with fees and bonuses.
+    @property
+    def saldo(self) -> float:
+        """Mendapatkan jumlah saldo saat ini (Read-only dari luar)."""
+        return self._saldo
 
-        Returns True if successful, False otherwise.
-        """
-        if amount <= 0:
-            return False
+    def _add_to_history(self, tipe: str, jumlah: float, keterangan: str):
+        """Internal helper untuk mencatat riwayat."""
+        self.history.append({
+            "waktu": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "tipe": tipe,
+            "jumlah": jumlah,
+            "keterangan": keterangan,
+            "saldo_akhir": self._saldo
+        })
 
-        # calculate fee
+    def _calculate_topup_fee(self, amount: float) -> float:
+        """Hitung biaya admin berdasarkan jumlah topup."""
         if amount < 100_000:
-            fee = amount * 0.02
+            return amount * 0.02
         elif amount <= 500_000:
-            fee = amount * 0.015
-        else:
-            fee = amount * 0.01
+            return amount * 0.015
+        return amount * 0.01
 
-        bonus = 0
-        if amount > 1_000_000:
-            bonus = 10_000
+    def topup(self, amount: float):
+        if amount <= 0:
+            raise WalletError("Jumlah top-up tidak valid.")
 
-        total = amount - fee + bonus
+        fee = self._calculate_topup_fee(amount)
+        bonus = self.TOPUP_BONUS_AMOUNT if amount > self.TOPUP_BONUS_THRESHOLD else 0
+        total_masuk = amount - fee + bonus
 
-        # ensure balance cap of 10 million
-        if self.saldo + total > 10_000_000:
-            return False
+        if self._saldo + total_masuk > self.MAX_BALANCE:
+            raise WalletError(f"Gagal. Saldo melebihi batas maksimal {self.MAX_BALANCE:,.0f}")
 
-        self.saldo += total
+        self._saldo += total_masuk
+        self._add_to_history("TOPUP", total_masuk, f"Topup: {amount:,.0f}, Fee: {fee:,.0f}, Bonus: {bonus:,.0f}")
         return True
 
-    def transfer(self, target, amount):
-        """Transfer funds to another wallet.
-
-        Returns True if successful, False otherwise.
-        """
+    def transfer(self, target: 'Wallet', amount: float):
         if amount <= 0:
-            return False
+            raise WalletError("Jumlah transfer harus lebih dari 0.")
 
-        limit = 2_000_000
-        if self.premium:
-            limit = 10_000_000
-
+        # Cek Limit berdasarkan status akun
+        limit = self.TRANSFER_LIMIT_PREMIUM if self.premium else self.TRANSFER_LIMIT_REGULAR
         if amount > limit:
-            return False
+            tipe = "Premium" if self.premium else "Regular"
+            raise WalletError(f"Limit transfer {tipe} hanya {limit:,.0f}")
 
-        if self.saldo - amount < 10_000:
-            # maintain minimum balance of 10k
-            return False
+        # Cek Saldo Minimum (Sisa harus 10k)
+        if self._saldo - amount < self.MIN_BALANCE:
+            raise WalletError(f"Saldo tidak cukup. Harus menyisakan minimal {self.MIN_BALANCE:,.0f}")
 
-        if self.detect_fraud(amount):
-            return False
+        # Cek Fraud
+        if self._is_fraudulent(amount):
+            raise WalletError("Transaksi diblokir: Terdeteksi aktivitas mencurigai (Fraud).")
 
-        self.saldo -= amount
-        target.saldo += amount
+        # Eksekusi Transfer
+        self._saldo -= amount
+        target._saldo += amount
         self.transaksi_harian += 1
+        
+        # Catat Riwayat untuk kedua belah pihak
+        self._add_to_history("TRANSFER KELUAR", -amount, f"Ke: {target.name}")
+        target._add_to_history("TRANSFER MASUK", amount, f"Dari: {self.name}")
         return True
 
-    def tarik(self, amount):
-        """Withdraw funds from the wallet.
-
-        Returns True if successful, False otherwise.
-        """
+    def tarik_tunai(self, amount: float):
         if amount <= 0:
-            return False
+            raise WalletError("Jumlah penarikan tidak valid.")
+        
+        if amount > self._saldo:
+            raise WalletError("Saldo tidak cukup untuk ditarik.")
 
-        if amount > self.saldo:
-            return False
-
-        self.saldo -= amount
+        self._saldo -= amount
+        self._add_to_history("TARIK TUNAI", -amount, "Penarikan mandiri")
         return True
 
-    def detect_fraud(self, amount):
-        """Simple fraud detection rules."""
-        if (
-            amount > 5_000_000
-            and self.umur_akun < 7
-            and self.transaksi_harian > 3
-        ):
-            return True
-        return False
+    def _is_fraudulent(self, amount: float) -> bool:
+        """Logika sederhana deteksi fraud."""
+        return (amount > 5_000_000 and self.umur_akun < 7 and self.transaksi_harian > 3)
 
-    def status(self):
-        """Return status string based on balance."""
-        if self.saldo == 0:
-            return "KOSONG"
-        elif self.saldo < 100_000:
-            return "MINIMUM"
-        elif self.saldo < 1_000_000:
-            return "NORMAL"
-        else:
-            return "SULTAN"
+    def get_status(self) -> str:
+        if self._saldo == 0: return "KOSONG"
+        if self._saldo < 100_000: return "MINIMUM"
+        if self._saldo < 1_000_000: return "NORMAL"
+        return "SULTAN"
 
+    def cetak_riwayat(self):
+        """Menampilkan riwayat transaksi dalam format tabel sederhana."""
+        print(f"\n=== RIWAYAT TRANSAKSI: {self.name} ===")
+        print(f"{'Waktu':<20} | {'Tipe':<15} | {'Jumlah':<12} | {'Keterangan'}")
+        print("-" * 75)
+        for h in self.history:
+            print(f"{h['waktu']:<20} | {h['tipe']:<15} | {h['jumlah']:>12,.0f} | {h['keterangan']}")
+        print(f"Saldo Akhir: Rp{self._saldo:,.0f}")
+        print("-" * 75)
 
-# Example usage (for demonstration purposes only)
+# ==========================================
+# SKENARIO PENGGUNAAN (MAIN PROGRAM)
+# ==========================================
 if __name__ == "__main__":
-    alice = Wallet("Alice", saldo=50_000)
-    bob = Wallet("Bob", saldo=500_000, premium=True, umur_akun=10)
+    try:
+        # 1. Inisialisasi Akun
+        budi = Wallet("Budi", saldo=500_000, premium=True)
+        ani = Wallet("Ani", saldo=50_000)
 
-    print(f"Alice status: {alice.status()}, balance {alice.saldo}")
-    print(f"Bob status: {bob.status()}, balance {bob.saldo}")
+        print(f"Status Awal {budi.name}: {budi.get_status()}")
 
-    print("Top-up Alice with 200000")
-    alice.topup(200_000)
-    print(f"Alice balance: {alice.saldo}")
+        # 2. Budi Top-up 2 Juta (Dapat Bonus 10rb)
+        print("\n> Budi melakukan Top-up 2.000.000...")
+        budi.topup(2_000_000)
 
-    print("Transfer from Bob to Alice: 100000")
-    bob.transfer(alice, 100_000)
-    print(f"Alice balance: {alice.saldo}, Bob balance: {bob.saldo}")
+        # 3. Budi Transfer ke Ani
+        print("> Budi transfer 1.500.000 ke Ani...")
+        budi.transfer(ani, 1_500_000)
 
+        # 4. Ani coba tarik tunai lebih dari saldo (Akan Error)
+        # ani.tarik_tunai(10_000_000) 
+
+        # 5. Tampilkan Riwayat Akhir
+        budi.cetak_riwayat()
+        ani.cetak_riwayat()
+
+    except WalletError as e:
+        print(f"\n[ERROR SISTEM]: {e}")
+    except Exception as e:
+        print(f"\n[FATAL ERROR]: {e}")
